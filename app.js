@@ -11,7 +11,9 @@ function placeholder(product) { return `<div class="product-placeholder ${shapeF
 function productImage(product, className="") { return product.imageUrl ? `<img class="${className}" src="${escapeHtml(product.imageUrl)}" alt="${escapeHtml(product.name)}" loading="lazy">` : placeholder(product); }
 function card(product) {
  const tag=product.tag?`<span class="product-tag">${escapeHtml(product.tag)}</span>`:"";
- return `<article class="product-card" tabindex="0" role="button" aria-label="查看 ${escapeHtml(product.name)}" data-product-id="${escapeHtml(product.id)}"><div class="product-visual">${tag}${productImage(product)}</div><div class="product-info"><div><p class="product-name">${escapeHtml(product.name)}</p><span class="product-category">${escapeHtml(product.category||"Child Style")} · ${escapeHtml(product.subtitle||"")}</span></div><span class="product-price">${money(product.price)}</span></div></article>`;
+ const soldOut=product.isOnSale===false;
+ const badge=soldOut?`<span class="soldout-badge">已售完</span>`:"";
+ return `<article class="product-card${soldOut?" sold-out":""}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(product.name)}" data-product-id="${escapeHtml(product.id)}"><div class="product-visual">${tag}${badge}${productImage(product)}</div><div class="product-info"><div><p class="product-name">${escapeHtml(product.name)}</p><span class="product-category">${escapeHtml(product.category||"Child Style")} · ${escapeHtml(product.subtitle||"")}</span></div><span class="product-price">${money(product.price)}</span></div></article>`;
 }
 function renderNew(){ $("newProducts").innerHTML=products.filter(p=>p.isNew||p.tag==="NEW").slice(0,4).map(card).join(""); }
 function renderAll(){ const term=$("searchInput").value.trim().toLowerCase(); let shown=products.filter(p=>(activeCategory==="全部"||p.category===activeCategory)&&`${p.name} ${p.subtitle||""} ${p.category||""}`.toLowerCase().includes(term)); const sort=$("sortSelect").value; if(sort==="price-low")shown.sort((a,b)=>a.price-b.price); if(sort==="price-high")shown.sort((a,b)=>b.price-a.price); if(sort==="newest")shown.sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)); else if(sort==="featured")shown.sort((a,b)=>a.sortOrder-b.sortOrder); $("allProducts").innerHTML=shown.map(card).join(""); $("emptyState").hidden=shown.length>0; }
@@ -42,8 +44,11 @@ function openProduct(id){
  const gallery=p.images||[]; setGalleryImage(gallery[0]?.image_url||p.imageUrl,p.name,0);
  $("galleryThumbnails").innerHTML=gallery.length>1?gallery.map((im,i)=>`<button type="button" class="gallery-thumb ${i===0?'active':''}" data-gallery-index="${i}" aria-label="查看第 ${i+1} 張照片"><img src="${escapeHtml(im.image_url)}" alt="${escapeHtml(im.alt_text||`商品照片 ${i+1}`)}"><small>${im.image_type==="size_chart"?"尺寸表":`照片 ${i+1}`}</small></button>`).join(""):"";
  renderSpecs(p);
- const link=$("purchaseLink"); if(p.purchaseUrl){link.href=p.purchaseUrl;link.textContent="前往賣貨便選擇規格並購買 ↗";link.onclick=null;}else{link.href="#";link.textContent="尚未設定賣貨便連結";link.onclick=e=>{e.preventDefault();alert("此商品尚未設定賣貨便網址。");};}
- $("stockNote").textContent="以上尺寸與顏色為商品規格展示；實際可購買規格及庫存請以賣貨便商品頁為準。";
+ const link=$("purchaseLink");
+ if(p.isOnSale===false){link.href="#";link.textContent="商品已售完";link.classList.add("sold-out");link.setAttribute("aria-disabled","true");link.onclick=e=>e.preventDefault();}
+ else if(p.purchaseUrl){link.href=p.purchaseUrl;link.textContent="前往賣貨便選擇規格並購買 ↗";link.classList.remove("sold-out");link.removeAttribute("aria-disabled");link.onclick=null;}
+ else{link.href="#";link.textContent="尚未設定賣貨便連結";link.classList.remove("sold-out");link.removeAttribute("aria-disabled");link.onclick=e=>{e.preventDefault();alert("此商品尚未設定賣貨便網址。");};}
+ $("stockNote").textContent=p.isOnSale===false?"此商品已售完，感謝您的支持。":"以上尺寸與顏色為商品規格展示；實際可購買規格及庫存請以賣貨便商品頁為準。";
  $("productDialog").showModal();
 }
 async function loadProducts(){
@@ -51,9 +56,13 @@ async function loadProducts(){
  if(!client){status.textContent="尚未連接資料庫：請檢查 supabase-config.js 設定。";$("emptyState").hidden=false;return;}
  status.textContent="正在從商品資料庫載入…";
  try{
-  const {data:rows,error}=await client.from("products").select("id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,sort_order,created_at,categories(name),product_variants(id,size,color,stock_quantity,is_active),product_images(id,image_url,alt_text,is_primary,sort_order,image_type)").eq("status","published").order("sort_order",{ascending:true}).order("created_at",{ascending:false});
+  let {data:rows,error}=await client.from("products").select("id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,is_on_sale,sort_order,created_at,categories(name),product_variants(id,size,color,stock_quantity,is_active),product_images(id,image_url,alt_text,is_primary,sort_order,image_type)").eq("status","published").order("sort_order",{ascending:true}).order("created_at",{ascending:false});
+  if(error){
+   // Fallback for databases that have not added is_on_sale yet: treat every product as on sale.
+   ({data:rows,error}=await client.from("products").select("id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,sort_order,created_at,categories(name),product_variants(id,size,color,stock_quantity,is_active),product_images(id,image_url,alt_text,is_primary,sort_order,image_type)").eq("status","published").order("sort_order",{ascending:true}).order("created_at",{ascending:false}));
+  }
   if(error)throw error;
-  products=(rows||[]).map(row=>{const imgs=(row.product_images||[]).slice().sort((a,b)=>Number(b.is_primary)-Number(a.is_primary)||a.sort_order-b.sort_order);const gallery=imgs;return{id:row.id,name:row.name,subtitle:row.short_description||"",description:row.description||"",price:Number(row.price),category:row.categories?.name||"未分類",images:gallery,imageUrl:gallery[0]?.image_url||"",purchaseUrl:row.external_purchase_url||"",isNew:!!row.is_new,tag:row.is_new?"NEW":row.is_bestseller?"BEST":"",sortOrder:Number(row.sort_order||0),createdAt:row.created_at,variants:(row.product_variants||[]).filter(v=>v.is_active)};});
+  products=(rows||[]).map(row=>{const imgs=(row.product_images||[]).slice().sort((a,b)=>Number(b.is_primary)-Number(a.is_primary)||a.sort_order-b.sort_order);const gallery=imgs;return{id:row.id,name:row.name,subtitle:row.short_description||"",description:row.description||"",price:Number(row.price),category:row.categories?.name||"未分類",images:gallery,imageUrl:gallery[0]?.image_url||"",purchaseUrl:row.external_purchase_url||"",isNew:!!row.is_new,isOnSale:row.is_on_sale!==false,tag:row.is_new?"NEW":row.is_bestseller?"BEST":"",sortOrder:Number(row.sort_order||0),createdAt:row.created_at,variants:(row.product_variants||[]).filter(v=>v.is_active)};});
   renderNew();renderAll();status.textContent=products.length?`已載入 ${products.length} 件上架商品`:"資料庫連線成功，目前尚無上架商品。";
  }catch(error){console.error(error);status.textContent="商品資料載入失敗，請檢查資料庫欄位與權限。";$("emptyState").hidden=false;$("emptyState").textContent="目前無法載入商品，請確認管理員已執行新版資料庫欄位 SQL。";}
 }

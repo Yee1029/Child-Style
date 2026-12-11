@@ -171,9 +171,15 @@
 
   }
   async function loadProducts() {
-    const { data, error } = await client().from("products")
-      .select("id,category_id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,sort_order,published_at,created_at,categories(name),product_images(id,image_url,is_primary,sort_order,image_type),product_variants(id,size,color,stock_quantity,is_active,sort_order)")
+    let { data, error } = await client().from("products")
+      .select("id,category_id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,is_on_sale,sort_order,published_at,created_at,categories(name),product_images(id,image_url,is_primary,sort_order,image_type),product_variants(id,size,color,stock_quantity,is_active,sort_order)")
       .order("created_at", { ascending: false });
+    if (error) {
+      // Fallback for databases that have not added is_on_sale yet.
+      ({ data, error } = await client().from("products")
+        .select("id,category_id,name,slug,short_description,description,price,compare_at_price,external_purchase_url,status,is_new,is_bestseller,sort_order,published_at,created_at,categories(name),product_images(id,image_url,is_primary,sort_order,image_type),product_variants(id,size,color,stock_quantity,is_active,sort_order)")
+        .order("created_at", { ascending: false }));
+    }
     if (error) { globalMessage("載入商品失敗：" + error.message, "error"); return; }
     state.products = data || [];
     renderProducts();
@@ -195,7 +201,8 @@
         <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : "Child Style"}</div>
         <div><h3>${escapeHtml(p.name)}</h3><div class="product-meta"><span>${escapeHtml(p.categories?.name || "未分類")}</span><span>${money(p.price)}</span><span>${p.is_new ? "新品" : ""}${p.is_bestseller ? " · 熱銷" : ""}</span></div></div>
         <span class="status ${escapeHtml(p.status)}">${p.status === "published" ? "已上架" : p.status === "draft" ? "草稿" : "封存"}</span>
-        <div class="row-actions"><button type="button" data-edit-product="${escapeHtml(p.id)}">編輯</button><button type="button" data-toggle-publish="${escapeHtml(p.id)}">${p.status === "published" ? "轉草稿" : "上架"}</button></div>
+        ${p.is_on_sale === false ? `<span class="status soldout">已售完</span>` : ""}
+        <div class="row-actions"><button type="button" data-edit-product="${escapeHtml(p.id)}">編輯</button><button type="button" data-toggle-publish="${escapeHtml(p.id)}">${p.status === "published" ? "轉草稿" : "上架"}</button><button type="button" data-toggle-sale="${escapeHtml(p.id)}">${p.is_on_sale === false ? "恢復開賣" : "設為售完"}</button></div>
       </article>`;
     }).join("") : `<p class="hint">找不到商品。可以先新增一個分類，再新增商品。</p>`;
   }
@@ -279,6 +286,7 @@
     $("sortOrder").value = p.sort_order ?? 0;
     $("isNew").checked = !!p.is_new;
     $("isBestseller").checked = !!p.is_bestseller;
+    $("isOnSale").checked = p.is_on_sale !== false;
     renderVariantRows((p.product_variants || []).filter(v => v.is_active !== false).sort((a,b) => Number(a.sort_order||0)-Number(b.sort_order||0)).map(v => ({size:v.size,color:v.color,note:""})));
     const imgs = (p.product_images || []).slice().sort((a,b) => Number(b.is_primary)-Number(a.is_primary) || a.sort_order-b.sort_order);
     state.existingImages = imgs.map(im => ({...im}));
@@ -323,6 +331,7 @@
       compare_at_price: $("comparePrice").value === "" ? null : Number($("comparePrice").value),
       external_purchase_url: $("purchaseUrl").value.trim() || null,
       status, is_new: $("isNew").checked, is_bestseller: $("isBestseller").checked,
+      is_on_sale: $("isOnSale").checked,
       sort_order: Number($("sortOrder").value || 0),
       published_at: status === "published" ? new Date().toISOString() : null
     };
@@ -411,6 +420,15 @@
     }).eq("id", id);
     if (error) { globalMessage("更新上架狀態失敗：" + error.message, "error"); return; }
     globalMessage(status === "published" ? "商品已上架。" : "商品已轉為草稿。", "success");
+    await loadProducts();
+  }
+  async function toggleOnSale(id) {
+    const p = state.products.find(item => String(item.id) === String(id));
+    if (!p) return;
+    const isOnSale = p.is_on_sale === false;
+    const { error } = await client().from("products").update({ is_on_sale: isOnSale }).eq("id", id);
+    if (error) { globalMessage("更新開賣狀態失敗：" + error.message, "error"); return; }
+    globalMessage(isOnSale ? "商品已恢復開賣。" : "商品已設為售完，前台購買按鈕將變灰。", "success");
     await loadProducts();
   }
   function renderGalleryPreview() {
@@ -1193,8 +1211,10 @@
     $("productList").addEventListener("click", e => {
       const edit = e.target.closest("[data-edit-product]");
       const toggle = e.target.closest("[data-toggle-publish]");
+      const saleToggle = e.target.closest("[data-toggle-sale]");
       if (edit) fillForm(edit.dataset.editProduct);
       if (toggle) togglePublish(toggle.dataset.togglePublish);
+      if (saleToggle) toggleOnSale(saleToggle.dataset.toggleSale);
     });
   }
   async function init() {
